@@ -97,11 +97,11 @@ Protobuf generation for gRPC management API:
 Discord WS → gatewayws.Session → handler.Client → state.DB (store)
              └→ Redis RPUSH (per-address event whitelist) → consumers (BLPOP)
 ```
-The session pushes to Redis (`internal/gatewayws/ws.go`, `pushEventToRedis`); `Manager` only creates the Redis clients and whitelists from `MULTI_REDIS` and passes them to each session.
+After `handler.Client.HandleEvent` returns successfully, the session's connection calls `conn.pushEventToRedis` (`internal/gatewayws/ws.go`); a state-handling error skips the Redis push. This method excludes `GUILD_MEMBER_CHUNK`, applies the per-address event whitelist, and pushes to Redis. `Manager` only creates the Redis clients and whitelists from `MULTI_REDIS` and passes them to each session.
 
 ### Key Packages
-- `internal/gatewayws/` — WebSocket session lifecycle per shard (connect, read, write, heartbeat, identify)
-- `internal/manager/` — Multi-shard orchestration, Redis event routing, gRPC management server
+- `internal/gatewayws/` — WebSocket session lifecycle per shard (connect, read, write, heartbeat, identify), event filtering and publishing to Redis
+- `internal/manager/` — Multi-shard orchestration, Redis client and whitelist configuration, gRPC management server
 - `handler/` — Discord event processing (guild, channel, member, message, role, emoji, thread events)
 - `internal/state/` — `state.DB` interface (~93 methods) abstracting the storage backend
 - `internal/state/db/statepsql/` — PostgreSQL implementation (the only backend; the deprecated FoundationDB path has been removed)
@@ -121,7 +121,7 @@ The session pushes to Redis (`internal/gatewayws/ws.go`, `pushEventToRedis`); `M
 
 ## Environment Variables
 
-- `MULTI_REDIS` — JSON map of Redis addresses to event type filters (required for gateway). Empty array = all events.
+- `MULTI_REDIS` — JSON map of Redis addresses to event type filters (required for gateway). Empty array = no per-address event filter; the exclusions described above still apply.
 - `TOKEN` — Discord bot token
 - `ETCD` — etcd endpoints (default: `http://localhost:2379,http://localhost:4001`)
 - `SHARDS` — Total shard count

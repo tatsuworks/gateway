@@ -94,10 +94,9 @@ Protobuf generation for gRPC management API:
 
 ### Event Flow
 ```
-Discord WS → gatewayws.Session → handler.Client → state.DB (store)
-             └→ Redis RPUSH (per-address event whitelist) → consumers (BLPOP)
+Discord WS → gatewayws.Session → handler.Client → state.DB (store) → Redis RPUSH (per-address event whitelist) → consumers (BLPOP)
 ```
-After `handler.Client.HandleEvent` returns successfully, the session's connection calls `conn.pushEventToRedis` (`internal/gatewayws/ws.go`); a state-handling error skips the Redis push. This method excludes `GUILD_MEMBER_CHUNK`, applies the per-address event whitelist, and pushes to Redis. `Manager` only creates the Redis clients and whitelists from `MULTI_REDIS` and passes them to each session.
+After `handler.Client.HandleEvent` returns successfully, the session's connection calls `conn.pushEventToRedis` (`internal/gatewayws/ws.go`); a state-handling error skips the Redis push. This method applies the per-address event whitelist before pushing to Redis. Its `GUILD_MEMBER_CHUNK` guard does not match Discord's `GUILD_MEMBERS_CHUNK` dispatch, so member chunks are published when the whitelist permits them or no per-address filter is configured. `Manager` only creates the Redis clients and whitelists from `MULTI_REDIS` and passes them to each session.
 
 ### Key Packages
 - `internal/gatewayws/` — WebSocket session lifecycle per shard (connect, read, write, heartbeat, identify), event filtering and publishing to Redis
@@ -121,7 +120,7 @@ After `handler.Client.HandleEvent` returns successfully, the session's connectio
 
 ## Environment Variables
 
-- `MULTI_REDIS` — JSON map of Redis addresses to event type filters (required for gateway). Empty array = no per-address event filter; the exclusions described above still apply.
+- `MULTI_REDIS` — JSON map of Redis addresses to event type filters (required for gateway). Empty array = no per-address event filter, including for `GUILD_MEMBERS_CHUNK`; publishing still requires successful state handling.
 - `TOKEN` — Discord bot token
 - `ETCD` — etcd endpoints (default: `http://localhost:2379,http://localhost:4001`)
 - `SHARDS` — Total shard count

@@ -27,13 +27,13 @@ Events are pushed to [redis](https://redis.io) using `RPUSH`. The content is the
 
 ### Redis Configuration
 
-The gateway requires the `MULTI_REDIS` environment variable to be set. This allows you to configure one or more Redis instances with optional per-instance event filtering. The session's connection publishes only after state handling succeeds, and always excludes `GUILD_MEMBER_CHUNK`, regardless of the configured filters.
+The gateway requires the `MULTI_REDIS` environment variable to be set. This allows you to configure one or more Redis instances with optional per-instance event filtering. The session's connection publishes only after state handling succeeds and applies each instance's event whitelist. The current `GUILD_MEMBER_CHUNK` guard does not match Discord's `GUILD_MEMBERS_CHUNK` dispatch, so member chunks are published when the whitelist permits them or no per-instance filter is configured.
 
 **Format:** `{"redis_address": ["EVENT_TYPE1", "EVENT_TYPE2"], ...}`
 
 **Examples:**
 
-Single Redis instance, no per-instance event filter (the exclusion above still applies):
+Single Redis instance, no per-instance event filter (includes `GUILD_MEMBERS_CHUNK` after successful state handling):
 ```bash
 export MULTI_REDIS='{"localhost:6379":[]}'
 ```

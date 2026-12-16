@@ -1,6 +1,7 @@
 package discordjson
 
 import (
+	jsoniter "github.com/json-iterator/go"
 	"golang.org/x/xerrors"
 
 	"github.com/tatsuworks/gateway/discord"
@@ -12,7 +13,15 @@ func (_ decoder) DecodeRole(buf []byte) (*discord.Role, error) {
 		err error
 	)
 
-	r.ID, err = idFromNestedObject(buf, "role")
+	// Store only the inner role object; the event wraps it with guild_id.
+	roleAny := jsoniter.Get(buf, "role")
+	if roleAny.ValueType() != jsoniter.ObjectValue {
+		return nil, xerrors.New("role event has no role object")
+	}
+	var role jsoniter.RawMessage
+	roleAny.ToVal(&role)
+
+	r.ID, err = snowflakeFromObject(role, "id")
 	if err != nil {
 		return nil, xerrors.Errorf("extract role id: %w", err)
 	}
@@ -22,7 +31,7 @@ func (_ decoder) DecodeRole(buf []byte) (*discord.Role, error) {
 		return nil, xerrors.Errorf("extract guild id: %w", err)
 	}
 
-	r.Raw = buf
+	r.Raw = role
 	return &r, nil
 }
 func (_ decoder) DecodeRoleDelete(buf []byte) (*discord.RoleDelete, error) {

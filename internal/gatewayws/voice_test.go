@@ -11,6 +11,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/tatsuworks/gateway/discord"
+	"github.com/tatsuworks/gateway/handler"
 	"github.com/tatsuworks/gateway/internal/state"
 	"github.com/tatsuworks/gateway/internal/state/db/statepsql"
 )
@@ -470,5 +471,61 @@ func TestHeartbeatRecordsAPendingResetOncePerConnection(t *testing.T) {
 	}
 	if len(db.stored) != 1 || !db.pending {
 		t.Fatalf("one loss, and the baselines stay pending: losses=%d pending=%v", len(db.stored), db.pending)
+	}
+}
+
+func TestFailedHandlingOfAttendanceVoiceEventsIsACacheLoss(t *testing.T) {
+	db := &lossFakeDB{}
+	s := voiceSession(t, db)
+	failed := errors.New("decode failed")
+
+	if s.accountVoiceHandling(voiceEvent("173184118492889089"), nil) || len(db.stored) != 0 {
+		t.Fatalf("a handled event is no loss: %+v", db.stored)
+	}
+	for _, ev := range []*discord.Event{voiceEvent("42"), {T: "MESSAGE_CREATE", D: []byte(`{"guild_id":"173184118492889089"}`)}} {
+		if s.accountVoiceHandling(ev, failed) || len(db.stored) != 0 {
+			t.Fatalf("%s in %s: failures outside attendance voice stay as before: %+v", ev.T, ev.D, db.stored)
+		}
+	}
+
+	ev := voiceEvent("173184118492889089")
+	if !s.accountVoiceHandling(ev, failed) {
+		t.Fatalf("an attendance voice event that failed handling never reached State's voice cache")
+	}
+	create := &discord.Event{T: "GUILD_CREATE", S: 9, D: []byte(`{"id":"173184118492889089"}`), Receipt: ev.Receipt}
+	if !s.accountVoiceHandling(create, failed) {
+		t.Fatalf("a failed attendance GUILD_CREATE leaves no baseline")
+	}
+	joined := errors.Join(failed, &handler.VoiceStateError{GuildID: lounge, Err: failed})
+	if !s.accountVoiceHandling(&discord.Event{T: "CHANNEL_DELETE", D: []byte(`{"guild_id":"42"}`), Receipt: ev.Receipt}, joined) {
+		t.Fatalf("a voice failure joined to another failure is still a cache loss")
+	}
+	if len(db.stored) != 3 || db.stored[0].Reason != statepsql.VoiceLossStateWriteFailed || !db.stored[0].KnownThrough.Equal(ev.Receipt.ReceivedAt) || db.sources[0].sequence != ev.S {
+		t.Fatalf("each must record a cache loss at its receipt: %+v %+v", db.stored, db.sources)
+	}
+}
+
+func TestAttendanceGuildDeleteIsALoss(t *testing.T) {
+	db := &lossFakeDB{}
+	s := voiceSession(t, db)
+	at := time.Date(2026, 11, 10, 18, 30, 0, 0, time.UTC)
+	outage := &discord.Event{T: "GUILD_DELETE", S: 77, D: []byte(`{"id":"173184118492889089","unavailable":true}`),
+		Receipt: discord.Receipt{ShardID: loungeShard(), ConnectionID: "sess-1", ReceivedAt: at}}
+
+	if s.accountVoiceHandling(&discord.Event{T: "GUILD_DELETE", D: []byte(`{"id":"42","unavailable":true}`)}, nil) || len(db.stored) != 0 {
+		t.Fatalf("other guilds' outages are not attendance losses: %+v", db.stored)
+	}
+	if s.accountVoiceHandling(outage, nil) {
+		t.Fatalf("a handled GUILD_DELETE leaves State's cache correct")
+	}
+	if len(db.stored) != 1 || db.stored[0].Reason != statepsql.VoiceLossGuildUnavailable || !db.stored[0].KnownThrough.Equal(at) || db.sources[0].connectionID != "sess-1" || db.sources[0].sequence != 77 {
+		t.Fatalf("an attendance guild outage must record a loss from its receipt: %+v %+v", db.stored, db.sources)
+	}
+
+	if !s.accountVoiceHandling(outage, &handler.VoiceStateError{GuildID: lounge, Err: errors.New("db down")}) {
+		t.Fatalf("a failed clear is a cache loss too")
+	}
+	if len(db.stored) != 3 || db.stored[1].Reason != statepsql.VoiceLossStateWriteFailed || db.stored[2].Reason != statepsql.VoiceLossGuildUnavailable {
+		t.Fatalf("want the cache loss and the outage: %+v", db.stored)
 	}
 }

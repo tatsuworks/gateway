@@ -24,6 +24,8 @@ type voiceFakeDB struct {
 	cleared   []int64
 	channels  [][2]int64
 	fail      error
+	// deleteFail fails the ordinary guild and channel deletes.
+	deleteFail error
 }
 
 func (f *voiceFakeDB) Encoding() discord.Encoding { return discordjson.Encoding }
@@ -51,8 +53,8 @@ func (f *voiceFakeDB) SetGuildEmojis(context.Context, int64, map[int64][]byte) e
 func (f *voiceFakeDB) SetThreads(context.Context, int64, map[int64][]byte) error      { return nil }
 func (f *voiceFakeDB) SetPresences(context.Context, int64, map[int64][]byte) error    { return nil }
 func (f *voiceFakeDB) GetGuildMemberCount(context.Context, int64) (int, error)        { return 0, nil }
-func (f *voiceFakeDB) DeleteGuild(context.Context, int64) error                       { return nil }
-func (f *voiceFakeDB) DeleteChannel(context.Context, int64, int64) error              { return nil }
+func (f *voiceFakeDB) DeleteGuild(context.Context, int64) error                       { return f.deleteFail }
+func (f *voiceFakeDB) DeleteChannel(context.Context, int64, int64) error              { return f.deleteFail }
 func (f *voiceFakeDB) SetChannel(context.Context, int64, int64, []byte) error         { return nil }
 func (f *voiceFakeDB) SetVoiceState(context.Context, int64, int64, []byte) error      { return nil }
 func (f *voiceFakeDB) GetGuildVoiceSnapshot(context.Context, int64, int64, time.Duration) (*state.VoiceSnapshot, error) {
@@ -172,5 +174,35 @@ func TestDeletionsClearTrackedPresence(t *testing.T) {
 	}
 	if len(db.cleared) != 1 {
 		t.Fatalf("guild delete must clear presence and readiness")
+	}
+}
+
+func TestDeletionsClearTrackedPresenceDespiteDeletionErrors(t *testing.T) {
+	channelDelete := &discord.Event{T: "CHANNEL_DELETE", D: []byte(`{"id":"5","guild_id":"1347103391402164315"}`)}
+	guildDelete := &discord.Event{T: "GUILD_DELETE", D: []byte(`{"id":"1347103391402164315","unavailable":true}`)}
+
+	db := &voiceFakeDB{deleteFail: errors.New("delete failed")}
+	c := newVoiceClient(t, db)
+	for _, ev := range []*discord.Event{channelDelete, guildDelete} {
+		_, err := c.HandleEvent(context.Background(), ev)
+		var voiceErr *VoiceStateError
+		if err == nil || errors.As(err, &voiceErr) {
+			t.Fatalf("%s: only the ordinary delete failed: %v", ev.T, err)
+		}
+	}
+	if len(db.channels) != 1 || len(db.cleared) != 1 {
+		t.Fatalf("voice presence must be cleared even when the ordinary delete fails: channels=%v cleared=%v", db.channels, db.cleared)
+	}
+
+	// Both failing: the voice failure must not be hidden by the other one,
+	// and the event must not read as otherwise handled.
+	db = &voiceFakeDB{deleteFail: errors.New("delete failed"), fail: errors.New("db down")}
+	c = newVoiceClient(t, db)
+	for _, ev := range []*discord.Event{channelDelete, guildDelete} {
+		_, err := c.HandleEvent(context.Background(), ev)
+		var voiceErr *VoiceStateError
+		if _, lone := err.(*VoiceStateError); !errors.As(err, &voiceErr) || lone {
+			t.Fatalf("%s: want the voice failure joined to the delete failure: %v", ev.T, err)
+		}
 	}
 }

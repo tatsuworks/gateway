@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	jsoniter "github.com/json-iterator/go"
 
 	"github.com/tatsuworks/gateway/discord"
+	"github.com/tatsuworks/gateway/handler"
 	"github.com/tatsuworks/gateway/internal/state"
 	"github.com/tatsuworks/gateway/internal/state/db/statepsql"
 )
@@ -306,11 +308,63 @@ func (s *Session) onVoiceResume(sessionID string) {
 
 // voiceGuildOf extracts guild_id from a raw dispatch without a full decode.
 func voiceGuildOf(raw []byte) int64 {
-	id, err := strconv.ParseInt(jsoniter.Get(raw, "guild_id").ToString(), 10, 64)
+	return rawID(raw, "guild_id")
+}
+
+func rawID(raw []byte, key string) int64 {
+	id, err := strconv.ParseInt(jsoniter.Get(raw, key).ToString(), 10, 64)
 	if err != nil {
 		return 0
 	}
 	return id
+}
+
+// trackedVoiceGuild returns the attendance guild whose voice presence this
+// dispatch updates, or 0.
+func (s *Session) trackedVoiceGuild(ev *discord.Event) int64 {
+	if !s.voice.enabled {
+		return 0
+	}
+	var guild int64
+	switch ev.T {
+	case "VOICE_STATE_UPDATE", "CHANNEL_DELETE":
+		guild = rawID(ev.D, "guild_id")
+	case "GUILD_CREATE", "GUILD_DELETE":
+		guild = rawID(ev.D, "id")
+	default:
+		return 0
+	}
+	if _, ok := s.voice.cfg.guilds[guild]; !ok {
+		return 0
+	}
+	return guild
+}
+
+// accountVoiceHandling records the losses a handled dispatch means for
+// attendance and reports whether State's voice cache can no longer be
+// trusted. Any failure handling an attendance guild's voice-relevant dispatch
+// counts, not only a failed voice write: the dispatch is then dropped, so its
+// voice change never reached State. A GUILD_DELETE is a loss in its own right,
+// since the guild's voice traffic stops until Discord sends it again.
+func (s *Session) accountVoiceHandling(ev *discord.Event, err error) bool {
+	if !s.voice.enabled || (err == nil && ev.T != "GUILD_DELETE") {
+		return false
+	}
+	guild := s.trackedVoiceGuild(ev)
+	var voiceErr *handler.VoiceStateError
+	cacheLost := errors.As(err, &voiceErr) || (err != nil && guild != 0)
+	if cacheLost {
+		if guild == 0 {
+			guild = voiceErr.GuildID
+		}
+		s.log.Error(context.Background(), "store voice state", slog.Error(err), slog.F("guild", guild), slog.F("event", ev.T))
+		s.recordVoiceLoss(statepsql.VoiceLossStateWriteFailed, ev.Receipt.ReceivedAt, ev.Receipt.ConnectionID, ev.S)
+	}
+	if ev.T == "GUILD_DELETE" && guild != 0 {
+		s.log.Warn(context.Background(), "attendance guild unavailable", slog.F("guild", guild))
+		s.recordVoiceLoss(statepsql.VoiceLossGuildUnavailable, ev.Receipt.ReceivedAt, ev.Receipt.ConnectionID, ev.S)
+	}
+	return cacheLost
 }
 
 // voiceMetadataPayload adds the Eventer-only _tatsu receipt object to a

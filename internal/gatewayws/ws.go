@@ -517,17 +517,15 @@ func (c *conn) run(parent context.Context) error {
 		c.s.log.Debug(c.ctx, "handling state event", slog.F("op", ev.Op), slog.F("type", ev.T), slog.F("seq", ev.S))
 		// parent ctx: in-flight state/DB work must NOT be aborted by a disconnect.
 		evtPayload, err := c.s.state.HandleEvent(parent, ev)
-		// A failed voice-presence write is a loss for attendance, but the
-		// event's other handling stands, so it is still published as before.
-		var voiceErr *handler.VoiceStateError
-		voiceCacheLost := xerrors.As(err, &voiceErr)
-		if err != nil && !voiceCacheLost {
+		voiceCacheLost := c.s.accountVoiceHandling(ev, err)
+		// A lone voice-presence failure leaves the event's other handling
+		// standing, so it is still published; any other failure drops it.
+		if _, onlyVoice := err.(*handler.VoiceStateError); err != nil && !onlyVoice {
 			c.s.log.Error(c.ctx, "handle state event", slog.Error(err))
+			if voiceCacheLost {
+				c.s.requestVoiceIdentify(time.Now())
+			}
 			continue
-		}
-		if voiceCacheLost {
-			c.s.log.Error(c.ctx, "store voice state", slog.Error(err), slog.F("guild", voiceErr.GuildID))
-			c.s.recordVoiceLoss(statepsql.VoiceLossStateWriteFailed, ev.Receipt.ReceivedAt, ev.Receipt.ConnectionID, ev.S)
 		}
 
 		c.setState("push event to redis")

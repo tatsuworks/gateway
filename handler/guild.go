@@ -207,17 +207,6 @@ func (c *Client) GuildDelete(ctx context.Context, d []byte) error {
 		return nil
 	})
 
-	// Removed or unavailable either way: nothing State holds about the guild's
-	// voice presence can be vouched for any more.
-	if c.TracksVoice(gc.ID) {
-		eg.Go(func() error {
-			if err := c.db.ClearGuildVoiceStates(ctx, gc.ID); err != nil {
-				return &VoiceStateError{GuildID: gc.ID, Err: xerrors.Errorf("clear voice states: %w", err)}
-			}
-			return nil
-		})
-	}
-
 	// eg.Go(func() error {
 	// 	err := c.db.DeleteGuildRoles(ctx, gc.ID)
 	// 	if err != nil {
@@ -243,7 +232,18 @@ func (c *Client) GuildDelete(ctx context.Context, d []byte) error {
 	// 	return nil
 	// })
 
-	return eg.Wait()
+	err = eg.Wait()
+
+	// Removed or unavailable either way: nothing State holds about the guild's
+	// voice presence can be vouched for any more, whether or not the guild
+	// itself was deleted.
+	if c.TracksVoice(gc.ID) {
+		if verr := c.db.ClearGuildVoiceStates(ctx, gc.ID); verr != nil {
+			return withVoiceError(err, &VoiceStateError{GuildID: gc.ID, Err: xerrors.Errorf("clear voice states: %w", verr)})
+		}
+	}
+
+	return err
 }
 
 func (c *Client) GuildBanAdd(ctx context.Context, d []byte) error {

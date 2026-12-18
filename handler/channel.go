@@ -31,17 +31,18 @@ func (c *Client) ChannelDelete(ctx context.Context, d []byte) error {
 
 	err = c.db.DeleteChannel(ctx, ch.GuildID, ch.ID)
 	if err != nil {
-		return xerrors.Errorf("delete channel: %w", err)
+		err = xerrors.Errorf("delete channel: %w", err)
 	}
 
-	// A deleted channel holds nobody; State must not keep reporting them there.
+	// A deleted channel holds nobody; State must not keep reporting them there,
+	// even when the channel row itself could not be deleted.
 	if c.TracksVoice(ch.GuildID) {
-		if err := c.db.DeleteChannelVoiceStates(ctx, ch.GuildID, ch.ID); err != nil {
-			return &VoiceStateError{GuildID: ch.GuildID, Err: xerrors.Errorf("delete channel voice states: %w", err)}
+		if verr := c.db.DeleteChannelVoiceStates(ctx, ch.GuildID, ch.ID); verr != nil {
+			return withVoiceError(err, &VoiceStateError{GuildID: ch.GuildID, Err: xerrors.Errorf("delete channel voice states: %w", verr)})
 		}
 	}
 
-	return nil
+	return err
 }
 
 func (c *Client) VoiceStateUpdate(ctx context.Context, d []byte) error {

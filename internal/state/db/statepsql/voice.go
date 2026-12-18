@@ -19,10 +19,14 @@ import (
 // Other reasons (a failed publication, an identify) lose events downstream but
 // leave State's own cache correct.
 const (
-	VoiceLossStateWriteFailed  = "state_write_failed"
-	VoiceLossStateCacheReset   = "state_cache_reset"
-	VoiceLossPublishFailed     = "publish_failed"
-	VoiceLossIdentifyNoResume  = "identify_without_resume"
+	VoiceLossStateWriteFailed = "state_write_failed"
+	VoiceLossStateCacheReset  = "state_cache_reset"
+	VoiceLossPublishFailed    = "publish_failed"
+	VoiceLossIdentifyNoResume = "identify_without_resume"
+	// VoiceLossGuildUnavailable: Discord removed an attendance guild or it
+	// went unavailable, so its voice traffic stops; GUILD_DELETE already
+	// cleared the guild's own presence and readiness.
+	VoiceLossGuildUnavailable  = "guild_unavailable"
 	voiceLossRetention         = "8 days"
 	voiceNotReadyNoBaseline    = "no_baseline"
 	voiceNotReadyNoHeartbeat   = "no_heartbeat"

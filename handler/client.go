@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"sync/atomic"
 
 	"cdr.dev/slog"
@@ -42,6 +43,15 @@ type VoiceStateError struct {
 
 func (e *VoiceStateError) Error() string { return "voice state: " + e.Err.Error() }
 func (e *VoiceStateError) Unwrap() error { return e.Err }
+
+// withVoiceError reports a voice failure alongside the event's other error, if
+// any. Only a lone *VoiceStateError means the rest of the event was handled.
+func withVoiceError(err error, voice *VoiceStateError) error {
+	if err == nil {
+		return voice
+	}
+	return errors.Join(err, voice)
+}
 
 func (c *Client) WaitingQueries() int64 {
 	return atomic.LoadInt64(&c.waitingQueries)
